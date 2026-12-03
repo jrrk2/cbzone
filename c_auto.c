@@ -174,7 +174,7 @@ Bool autopilot(o, position, key)
      char* key;
 {
   static Bool init = True, pressed = False;
-  static float w_aim, w_block, w_m1, w_m2, w_far, w_keep, w_slack, w_near, w_maxshot, w_ram, w_close, w_tmax, w_lead;
+  static float w_aim, w_block, w_m1, w_m2, w_far, w_keep, w_slack, w_near, w_maxshot, w_ram, w_close, w_tmax, w_lead, w_spare;
   static int lastbest = -1, seen = 0;
   static Bool wasalive = False, lastblocked = False;
   static Genericp lastowner = NULL;
@@ -207,6 +207,7 @@ Bool autopilot(o, position, key)
     w_close = envf("CBZ_CLOSE", 1000.0);
     w_tmax = envf("CBZ_TMAX", 40.0);
     w_lead = envf("CBZ_LEAD", 5.0);
+    w_spare = envf("CBZ_SPARE", 2.0);
   }
   if (pressed) {                        /* let the button go */
     pressed = False;
@@ -270,8 +271,15 @@ Bool autopilot(o, position, key)
       if (g->attr & IS_ALIVE && wouldhit(o, pl->x, pl->y, pl->azm, g, &frames)) {
         if (g->type & IS_MISSILE)       /* it turns every 12 frames: only a shot that is there first */
           fire = frames <= 12 - g->pcount || g->range < 300.0;
-        else if (g->type & IS_LANDER)
+        else if (g->type & IS_LANDER) {
+          /* a lander only when the salvo will be back before the gun could be on an enemy */
+          Genericp q;
           fire = True;
+          for (q=o+opt->estart; q<o+opt->lstart; q++)
+            if (q->attr & IS_ALIVE && q->range < 2100.0 &&
+                frames + w_spare > fabs(wrap(atan2(-(q->x - pl->x), q->y - pl->y) - pl->azm)) / MAXROT)
+              fire = False;
+        }
         else
           fire = frames <= w_maxshot;
       }
