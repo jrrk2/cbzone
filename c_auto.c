@@ -53,13 +53,13 @@ static int simhit(x, y, azm, sp, rot, t0, shots, ns, margin)
      int t0, ns;
      Shot* shots;
 {
-  float ca, sa, dx, dy;
+  float ca = cos(azm), sa = sin(azm), cr = cos(rot), sr = sin(rot), dx, dy;
   int t, k, n;
 
   for (t=t0+1; t<=t0+52; t++) {
-    azm += rot;
-    ca = cos(azm);
-    sa = sin(azm);
+    dx = ca;                            /* the heading turned by rot */
+    ca = ca * cr - sa * sr;
+    sa = sa * cr + dx * sr;
     x -= sa * sp;
     y += ca * sp;
     for (k=0; k<ns; k++) {
@@ -107,18 +107,21 @@ static Bool wouldhit(o, x, y, azm, g, frames)
 {
   Genericp b;
   float sa = sin(azm), ca = cos(azm), gx = g->x, gy = g->y, gazm = g->azm;
-  float gca, gsa, dx, dy, shrink = 0.8, grot = g->rotate;
+  float gca = cos(gazm), gsa = sin(gazm), gcr, gsr, dx, dy, shrink = 0.8, grot = g->rotate;
   int i;
 
   if (g->type & (IS_MISSILE | IS_LANDER))
     grot = 0;                           /* these fly straight between their turns */
+  gcr = cos(grot);
+  gsr = sin(grot);
   for (i=1; i<=50; i++) {
     x -= sa * 40.0;
     y += ca * 40.0;
-    if (!(g->attr & IS_BLOCKED))
-      gazm += grot;
-    gca = cos(gazm);
-    gsa = sin(gazm);
+    if (grot != 0 && !(g->attr & IS_BLOCKED)) {
+      dx = gca;
+      gca = gca * gcr - gsa * gsr;
+      gsa = gsa * gcr + dx * gsr;
+    }
     gx -= gsa * g->speed;
     gy += gca * g->speed;
     for (b=o+opt->bstart; b<o+opt->mobjects; b++)
@@ -190,7 +193,7 @@ Bool autopilot(o, position, key)
   float px, py, gx, gy, r, e0 = 0, tkill, tol;
   int c, c2, t, k, nc = NC - 2, bestc = 0, frames, ns = 0, T, hit;
   Bool fire = False, out, bad, trace = getenv("CBZ_TRACE") != NULL;
-  float dirs[7], reach, x1, y1;
+  float dirs[7], reach, x1, y1, cr, sr;
 
   if (init) {
     init = False;
@@ -368,17 +371,19 @@ Bool autopilot(o, position, key)
       }
 
     /* what rams; blocks and tanks in the way (a blocked tank cannot turn) */
-    x = pl->x; y = pl->y; azm = pl->azm;
+    x = pl->x; y = pl->y;
+    ca = cos(pl->azm); sa = sin(pl->azm);
+    cr = cos(rot); sr = sin(rot);
     for (t=1; t<=HORIZON; t++) {
-      azm += rot;
-      ca = cos(azm);
-      sa = sin(azm);
+      dx = ca;
+      ca = ca * cr - sa * sr;
+      sa = sa * cr + dx * sr;
       x -= sa * sp;
       y += ca * sp;
       for (g=o+opt->estart; g<o+opt->lstart; g++)
         if (g->attr & IS_ALIVE && g->type & IS_MISSILE) {
-          dx = g->x - sin(g->azm) * g->speed * t - x;
-          dy = g->y + cos(g->azm) * g->speed * t - y;
+          dx = g->x - g->sa * g->speed * t - x;
+          dy = g->y + g->ca * g->speed * t - y;
           if (dx*dx + dy*dy < w_ram * w_ram)
             score -= 20000.0 - 300.0 * t;
         }
