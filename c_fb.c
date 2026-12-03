@@ -60,10 +60,16 @@ static Bmap bmaps[NUMPIXMAPS] = {
 static unsigned char* fb;       /* what is drawn on: the frame buffer, or a layer when shaded */
 static unsigned char* screen;   /* the frame buffer itself */
 static unsigned char* ovl;      /* shaded: the lines, text and panels, kept from frame to frame */
-static unsigned char* back;     /* shaded: the horizon and the solid objects, made anew every frame */
+static unsigned char* back;     /* shaded: the solid objects, made anew every frame; 0 where there is nothing */
+static unsigned char* far;      /* shaded: sky, ground, horizon and moon behind them, kept */
 Bool shaded = False;            /* CBZONE_SHADED: objects with their faces filled (c_solid.c) */
-static int dirty0 = 1 << 30, dirty1 = -1;  /* lines of the overlay written since they were last shown */
-#define TOUCH(y0, y1) do { if (fb == ovl) { if ((y0) < dirty0) dirty0 = (y0); if ((y1) > dirty1) dirty1 = (y1); } } while (0)
+int fbcleared = 0;              /* counts the times the whole picture was cleared */
+/* shaded: of every line of the screen, the part of each layer written since the frame was last shown,
+   and the part of the back layer that was shown then: only those are put together again */
+#define MAXLINES 1200
+static short lo[4][MAXLINES], hi[4][MAXLINES];
+static int layer = 0;           /* 0 overlay, 1 back, 2 far (3: the back layer's last) */
+#define TOUCHX(y, x0, x1) do { if (shaded) { if ((x0) < lo[layer][y]) lo[layer][y] = (x0); if ((x1) > hi[layer][y]) hi[layer][y] = (x1); } } while (0)
 #define GROUND (PBASE + MAX_COLORS * 10)        /* a colour of the shaded picture's own */
 static int wid, hei, linelen;
 static long fblen;
@@ -122,9 +128,10 @@ static void fillrect(x, y, w, h, c)
   if (x + w > wid) w = wid - x;
   if (y + h > hei) h = hei - y;
   if (w <= 0 || h <= 0) return;
-  TOUCH(y, y + h - 1);
-  for (; h > 0; h--, y++)
+  for (; h > 0; h--, y++) {
+    TOUCHX(y, x, x + w - 1);
     fill(fb + (long) y * linelen + x, c, w);
+  }
 }
 
 /* the same within what may be drawn on now (as X's graphics contexts with the clip window) */
@@ -149,17 +156,19 @@ static void xorrect(x, y, w, h, c)
   if (y < 0) { h += y; y = 0; }
   if (x + w > wid) w = wid - x;
   if (y + h > hei) h = hei - y;
-  if (h > 0) TOUCH(y, y + h - 1);
-  for (; h > 0; h--, y++)
+  if (w <= 0) return;
+  for (; h > 0; h--, y++) {
+    TOUCHX(y, x, x + w - 1);
     for (p = fb + (long) y * linelen + x, i = 0; i < w; i++)
       p[i] ^= c;
+  }
 }
 
 static void point(x, y)
      int x, y;
 {
   if (x >= cx0 && x <= cx1 && y >= cy0 && y <= cy1) {
-    TOUCH(y, y);
+    TOUCHX(y, x, x);
     fb[(long) y * linelen + x] = drawv;
   }
 }
@@ -179,7 +188,7 @@ static void line(x0, y0, x1, y1)
     if (x0 < cx0) x0 = cx0;
     if (x1 > cx1) x1 = cx1;
     if (x0 <= x1) {
-      TOUCH(y0, y0);
+      TOUCHX(y0, x0, x1);
       fill(fb + (long) y0 * linelen + x0, drawv, x1 - x0 + 1);
     }
     return;
@@ -222,22 +231,25 @@ static void line(x0, y0, x1, y1)
       y0 < cy0 || y0 > cy1 || y1 < cy0 || y1 > cy1)
     return;                             /* (rounding at a corner) */
   a = fb + (long) y0 * linelen + x0;
-  TOUCH(y0 < y1 ? y0 : y1, y0 < y1 ? y1 : y0);
   t = (dx > -dy ? dx : -dy) + 1;        /* points to set */
+  k = sy > 0 ? 1 : -1;
   while (t--) {
     *a = drawv;
+    TOUCHX(y0, x0, x0);
     e2 = 2 * err;
-    if (e2 >= dy) { err += dy; a += sx; }
-    if (e2 <= dx) { err += dx; a += sy; }
+    if (e2 >= dy) { err += dy; a += sx; x0 += sx; }
+    if (e2 <= dx) { err += dx; a += sy; y0 += k; }
   }
 }
 
-/* shaded: the layer drawn on (the back one for the horizon and the solids) */
-void fblayer(isback)
-     Bool isback;
+/* shaded: the layer drawn on: 0 the overlay, 1 the solids, 2 what is behind them */
+void fblayer(n)
+     int n;
 {
-  if (shaded)
-    fb = isback ? back : ovl;
+  if (shaded) {
+    layer = n;
+    fb = n == 0 ? ovl : n == 1 ? back : far;
+  }
 }
 
 /* a convex polygon filled, in the game's coordinates, within what may be drawn on */
@@ -275,42 +287,48 @@ void fbpolygon(p, n, index)
     }
     if (xa < cx0) xa = cx0;
     if (xb > cx1) xb = cx1;
-    if (xa <= xb)
+    if (xa <= xb) {
+      TOUCHX(y, xa, xb);
       fill(fb + (long) y * linelen + xa, PIX(index), xb - xa + 1);
+    }
   }
 }
 
-/* shaded: one line of the picture: the overlay where it has anything, else the back layer */
-static void compose_c(d, o, b, bg, n)
-     unsigned char *d, *o, *b;
+/* shaded: a stretch of the picture: the overlay where it has anything, else the solids, else what is behind */
+static void compose_c(d, o, b, f, bg, n)
+     unsigned char *d, *o, *b, *f;
      int bg;
      long n;
 {
   long i;
 
   for (i=0; i<n; i++)
-    d[i] = o[i] != bg ? o[i] : b[i];
+    d[i] = o[i] != bg ? o[i] : b[i] ? b[i] : f[i];
 }
 #ifdef HAVE_FILL_V
-void compose_v(unsigned char *d, unsigned char *o, unsigned char *b, int bg, long n);
+void compose_v(unsigned char *d, unsigned char *o, unsigned char *b, unsigned char *f, int bg, long n);
 __asm__(
 "        .option push\n"
 "        .option arch, +v\n"
 "        .text\n"
 "        .globl  compose_v\n"
 "compose_v:\n"
-"        blez    a4, 2f\n"
-"1:      vsetvli t0, a4, e8, m8, ta, ma\n"
-"        vle8.v  v8, (a1)\n"                /* the overlay */
-"        vle8.v  v16, (a2)\n"               /* the back layer */
-"        vmseq.vx v0, v8, a3\n"             /* where the overlay is empty */
+"        blez    a5, 2f\n"
+"1:      vsetvli t0, a5, e8, m8, ta, ma\n"
+"        vle8.v  v8, (a2)\n"                /* the solids */
+"        vle8.v  v16, (a3)\n"               /* behind them */
+"        vmseq.vi v0, v8, 0\n"
 "        vmerge.vvm v8, v8, v16, v0\n"
+"        vle8.v  v16, (a1)\n"               /* the overlay */
+"        vmseq.vx v0, v16, a4\n"            /* where it is empty */
+"        vmerge.vvm v8, v16, v8, v0\n"
 "        vse8.v  v8, (a0)\n"
 "        add     a0, a0, t0\n"
 "        add     a1, a1, t0\n"
 "        add     a2, a2, t0\n"
-"        sub     a4, a4, t0\n"
-"        bnez    a4, 1b\n"
+"        add     a3, a3, t0\n"
+"        sub     a5, a5, t0\n"
+"        bnez    a5, 1b\n"
 "2:      ret\n"
 "        .option pop\n");
 #endif
@@ -318,32 +336,52 @@ static void (*compose)() = compose_c;
 
 extern void solidflush();
 
-/* shaded: show the frame, and begin the next one's back layer: sky, and ground below the horizon */
-static void present()
+/* shaded: sky, and ground below the horizon, behind everything in the playing field */
+static void farground()
 {
   int y, bg = PIX(opt->cpi[COLOR_BG]), hy = SY(251);
+
+  memset(far, bg, fblen);
+  if (wx1 - wx0 < wid - 1)              /* (the playing field is known) */
+    for (y=wy0; y<=wy1; y++)
+      if (y >= hy)
+        memset(far + (long) y * linelen + wx0, GROUND, wx1 - wx0 + 1);
+  for (y=0; y<hei; y++) {
+    lo[2][y] = 0;
+    hi[2][y] = wid - 1;
+  }
+}
+
+/* shaded: show the frame: of every line, what any layer changed */
+static void present()
+{
+  int y, a, b, k, bg = PIX(opt->cpi[COLOR_BG]);
+  int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1, sl = layer, sv = drawv;
   long off;
-  unsigned char* keep = fb;
 
   if (!shaded) return;
-  fb = back;
+  fblayer(1);
   solidflush();
-  fb = keep;
+  cx0 = sx0; cy0 = sy0; cx1 = sx1; cy1 = sy1;
+  drawv = sv;
+  fblayer(sl);
   for (y=0; y<hei; y++) {
-    off = (long) y * linelen;
-    if (y >= wy0 && y <= wy1) {
-      compose(screen + off + wx0, ovl + off + wx0, back + off + wx0, bg, (long) (wx1 - wx0 + 1));
-      if (y >= dirty0 && y <= dirty1) {
-        memcpy(screen + off, ovl + off, wx0);
-        memcpy(screen + off + wx1 + 1, ovl + off + wx1 + 1, wid - wx1 - 1);
-      }
-      fill(back + off + wx0, y >= hy ? GROUND : bg, (long) (wx1 - wx0 + 1));
+    a = lo[0][y];
+    b = hi[0][y];
+    for (k=1; k<4; k++) {
+      if (lo[k][y] < a) a = lo[k][y];
+      if (hi[k][y] > b) b = hi[k][y];
     }
-    else if (y >= dirty0 && y <= dirty1)
-      memcpy(screen + off, ovl + off, wid);
+    if (a > b) continue;
+    off = (long) y * linelen;
+    compose(screen + off + a, ovl + off + a, back + off + a, far + off + a, bg, (long) (b - a + 1));
+    if (lo[1][y] <= hi[1][y])           /* the solids go again */
+      fill(back + off + lo[1][y], 0, (long) (hi[1][y] - lo[1][y] + 1));
+    lo[3][y] = lo[1][y];
+    hi[3][y] = hi[1][y];
+    lo[0][y] = lo[1][y] = lo[2][y] = 32767;
+    hi[0][y] = hi[1][y] = hi[2][y] = -1;
   }
-  dirty0 = 1 << 30;
-  dirty1 = -1;
 }
 
 static struct { char* name; int r, g, b; } colornames[] = {
@@ -521,10 +559,17 @@ void gprinqconfig(argc, argv)
   }
   if (getenv("CBZONE_SHADED") != NULL) {
     ovl = malloc(fblen);
-    back = malloc(fblen);
-    if (ovl != NULL && back != NULL) {
+    back = calloc(fblen, 1);
+    far = malloc(fblen);
+    if (ovl != NULL && back != NULL && far != NULL && hei <= MAXLINES) {
+      int y, k;
       shaded = True;
       fb = ovl;
+      for (y=0; y<hei; y++)
+        for (k=0; k<4; k++) {
+          lo[k][y] = 32767;
+          hi[k][y] = -1;
+        }
     }
   }
   ox = (wid - 950 * XM / XD) / 2;
@@ -679,6 +724,8 @@ void gprsetclipwindow(window)
   if (wy0 < 0) wy0 = 0;
   if (wx1 > wid - 1) wx1 = wid - 1;
   if (wy1 > hei - 1) wy1 = hei - 1;
+  if (shaded)
+    farground();
 }
 
 void tonetime()
@@ -885,12 +932,14 @@ void gprcirclefilled(center, radius)
 
 void clearentirescreen()
 {
+  int sl = layer;
+
+  fbcleared++;
+  fblayer(0);
   fillrect(0, 0, wid, hei, PIX(opt->cpi[COLOR_BG]));
-  if (shaded) {
-    memset(back, PIX(opt->cpi[COLOR_BG]), fblen);
-    dirty0 = 0;
-    dirty1 = hei - 1;
-  }
+  if (shaded)
+    farground();
+  fblayer(sl);
 }
 
 void flushwindow()
@@ -928,13 +977,13 @@ void putpixmap(i, p)
   int x0 = SX(p[0]), y0 = SY(p[1]), x, y, bpl = (bmaps[i].width + 7) / 8;
   int fg = PIX(opt->cpi[bmaps[i].color]), bg = PIX(opt->cpi[COLOR_BG]);
 
-  if (y0 < hei && y0 + bmaps[i].height > 0)
-    TOUCH(y0 < 0 ? 0 : y0, y0 + bmaps[i].height > hei ? hei - 1 : y0 + bmaps[i].height - 1);
   for (y=0; y<bmaps[i].height; y++)
     for (x=0; x<bmaps[i].width; x++)
-      if (x0 + x >= cx0 && x0 + x <= cx1 && y0 + y >= cy0 && y0 + y <= cy1)
+      if (x0 + x >= cx0 && x0 + x <= cx1 && y0 + y >= cy0 && y0 + y <= cy1) {
+        TOUCHX(y0 + y, x0 + x, x0 + x);
         fb[(long) (y0 + y) * linelen + x0 + x] =
           bmaps[i].bits[y * bpl + x / 8] >> (x & 7) & 1 ? fg : bg;
+      }
 }
 
 void removepixmap(i, p)

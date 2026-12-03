@@ -402,7 +402,15 @@ void drawhorizon(azm)
   short* current;
 
 #ifdef USE_FB
-  fblayer(True);                        /* shaded: behind the solids */
+  if (shaded) {                         /* behind the solids, and kept: nothing to do if nothing turned */
+    static float lastazm = -1000;
+    static int lastcleared = -1;
+    if (azm == lastazm && fbcleared == lastcleared)
+      return;
+    lastazm = azm;
+    lastcleared = fbcleared;
+    fblayer(2);
+  }
 #endif
   gprsetdrawvalue(opt->cpi[COLOR_BG]);
   multiline(horizon, number);           /* erase horizon */
@@ -494,7 +502,7 @@ void drawhorizon(azm)
   else
     moon = False;
 #ifdef USE_FB
-  fblayer(False);
+  fblayer(0);
 #endif
 }
 

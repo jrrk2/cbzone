@@ -38,6 +38,7 @@ typedef long LONG;
 #include "c_project.h"
 #ifdef USE_FB
 extern Bool shaded;                     /* c_fb.c, c_solid.c */
+extern int fbcleared;
 extern void fblayer(), solidobject();
 #endif
 
