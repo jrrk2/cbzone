@@ -26,7 +26,7 @@
 #define HORIZON 45
 #define MAXSPEED 10.0
 #define MAXROT 0.030
-#define NC 11                           /* settings of the stick tried */
+#define NC 15                           /* settings of the stick tried */
 #define NS 8                            /* salvos reckoned with */
 
 typedef struct { float x, y, sa, ca; int from, life; } Shot;   /* in the air from frame `from` for `life` frames */
@@ -182,12 +182,13 @@ Bool autopilot(o, position, key)
   static float cs[NC][2] = {
     {0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1},
     {0.7071, 0.7071}, {0.7071, -0.7071}, {-0.7071, 0.7071}, {-0.7071, -0.7071},
+    {0.45, 0.893}, {0.45, -0.893}, {-0.45, 0.893}, {-0.45, -0.893},
     {0, 0}, {0, 0}};                    /* the last two: turn onto the target, driving or backing */
   Genericp pl = o, g, target = NULL, s;
   Shot shots[NS];
   float best = -1e30, score, x, y, azm, ca, sa, sp, rot, dx, dy, d, e, tb;
   float px, py, gx, gy, r, e0 = 0, tkill, tol;
-  int c, c2, t, k, nc = 9, bestc = 0, frames, ns = 0, T, hit;
+  int c, c2, t, k, nc = NC - 2, bestc = 0, frames, ns = 0, T, hit;
   Bool fire = False, out, bad, trace = getenv("CBZ_TRACE") != NULL;
   float dirs[7], reach, x1, y1;
 
@@ -195,7 +196,7 @@ Bool autopilot(o, position, key)
     init = False;
     w_aim = envf("CBZ_AIM", 60.0);
     w_block = envf("CBZ_BLOCK", 200.0);
-    w_m1 = envf("CBZ_M1", 25.0);
+    w_m1 = envf("CBZ_M1", 0.0);
     w_m2 = envf("CBZ_M2", 15.0);
     w_far = envf("CBZ_FAR", 0.2);
     w_keep = envf("CBZ_KEEP", 5.0);
@@ -205,7 +206,7 @@ Bool autopilot(o, position, key)
     w_ram = envf("CBZ_RAM", 150.0);
     w_close = envf("CBZ_CLOSE", 1000.0);
     w_tmax = envf("CBZ_TMAX", 40.0);
-    w_lead = envf("CBZ_LEAD", 2.0);
+    w_lead = envf("CBZ_LEAD", 5.0);
   }
   if (pressed) {                        /* let the button go */
     pressed = False;
@@ -283,9 +284,9 @@ Bool autopilot(o, position, key)
     r = e0 / MAXROT;
     if (r > 1) r = 1;
     if (r < -1) r = -1;
-    cs[9][1] = cs[10][1] = r;
-    cs[9][0] = sqrt(1 - r*r);
-    cs[10][0] = -sqrt(1 - r*r);
+    cs[NC-2][1] = cs[NC-1][1] = r;
+    cs[NC-2][0] = sqrt(1 - r*r);
+    cs[NC-1][0] = -sqrt(1 - r*r);
     nc = NC;
   }
 
@@ -350,7 +351,7 @@ Bool autopilot(o, position, key)
           shots[ns].from = T;
           shots[ns].life = 50;
           out = False;
-          for (c2=0; c2<9 && !out; c2++)
+          for (c2=0; c2<NC-2 && !out; c2++)
             out = !simhit(x1, y1, azm + rot, cs[c2][0] * MAXSPEED, cs[c2][1] * MAXROT, T + 1, shots, ns + 1, w_m2);
           bad = !out;
         }
@@ -403,12 +404,14 @@ Bool autopilot(o, position, key)
       score -= fabs(e) * w_aim;
       d = target->range;
       r = sqrt((px - target->x)*(px - target->x) + (py - target->y)*(py - target->y));
-      if (!(target->type & IS_MISSILE)) {
+      if (!(target->type & (IS_MISSILE | IS_LANDER))) {
         if (d < w_near)
           score += w_far * (r - d);
         else if (d > w_close)
           score += w_far * (d - r);
       }
+      else if (target->type & IS_LANDER && d > w_close)
+        score += w_far * (d - r);
     }
     if (c == lastbest)
       score += w_keep;
@@ -417,6 +420,10 @@ Bool autopilot(o, position, key)
       bestc = c;
     }
   }
+  if (trace)
+    for (g=o+opt->estart; g<o+opt->bstart; g++)
+      if (g->attr & STILL_THERE)
+        fprintf(stderr, " [%s%x at %.0f %.0f azm %.2f sp %.0f range %.0f e%d f%d attr %x]", g->type & IS_SALVO ? (g->salvo == pl ? "mine" : "salvo") : "", g->type, g->x, g->y, g->azm, g->speed, g->range, g->ecount, g->fcount, g->attr);
   if (trace && ns)
     fprintf(stderr, " -> c%d  me %.0f %.0f azm %.2f  salvo %.0f %.0f age %d dir %.2f  owner range %.0f blocked %d\n", bestc, pl->x, pl->y, pl->azm,
             shots[0].x, shots[0].y, 51 - shots[0].life, atan2(shots[0].sa, shots[0].ca), lastrange, lastblocked);
@@ -424,9 +431,11 @@ Bool autopilot(o, position, key)
   if (getenv("CBZ_LOG")) {
     static long n[NC], total;
     n[bestc]++;
-    if (++total % 2000 == 0)
-      fprintf(stderr, "choices: stop %ld fwd %ld back %ld left %ld right %ld diag %ld %ld %ld %ld aim-fwd %ld aim-back %ld\n",
-              n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9], n[10]);
+    if (++total % 2000 == 0) {
+      fprintf(stderr, "choices:");
+      for (c=0; c<NC; c++) fprintf(stderr, " %ld", n[c]);
+      fprintf(stderr, "\n");
+    }
   }
   sp = cs[bestc][0] * MAXSPEED;
   rot = cs[bestc][1] * MAXROT;
