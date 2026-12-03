@@ -20,13 +20,7 @@ void calcpointsV(dc, method, index, g, pl)
      int index;
      Genericp g, pl;
 {
-  int i;
-  float dx, dy, dz, xn, yn, zn, cn, sn, cp, sp, rx, ry, rz, prx, pry, prz;
-  Coord2dp new;
-  Coord3dp old;
-
-  old = dc->s->object+index;
-  new = dc->points+index;
+  float dx, dy, dz, xn, yn, zn, cn, sn, cp, sp, r[9], m[12];
 
   dx = pl->x - g->x - dc->pos.x;
   dy = pl->y - g->y - dc->pos.y;
@@ -38,18 +32,11 @@ void calcpointsV(dc, method, index, g, pl)
   sn = pl->sa*dc->cta - pl->ca*dc->sta;
   cp = dc->ctp;
   sp = -dc->stp;
-  for (i=0; i<method->num; i++, old++, new++) {
-    rx =  old->x - xn;
-    ry =  old->y - yn;
-    rz =  old->z - zn;
-    prx =  rx*cn + ry*sn*cp + rz*sn*sp;
-    pry = -rx*sn + ry*cn*cp + rz*cn*sp;
-    if (pry < 10.0)
-      pry = 10.0;
-    prz = -ry*sp + rz*cp;
-    new->x = 500 + prx / pry * 450;
-    new->y = 260 - prz / pry * 450;
-  }
+  r[0] = cn;    r[1] = sn * cp;   r[2] = sn * sp;
+  r[3] = -sn;   r[4] = cn * cp;   r[5] = cn * sp;
+  r[6] = 0;     r[7] = -sp;       r[8] = cp;
+  project_space(m, r, xn, yn, zn);
+  project(dc->points+index, dc->s->object+index, method->num, m);
 }
  
 /*
@@ -62,14 +49,8 @@ void calcpointsVI(dc, method, index, g, pl)
      int index;
      Genericp g, pl;
 {
-  int i;
   float dx, dy, dz, xn, yn, zn, c1, s1, c2, s2, cp, sp;
-  float t1, t2, t3, t4, t5, t6, t7, t8, t9, rx, ry, rz, prx, pry, prz;
-  Coord2dp new;
-  Coord3dp old;
-
-  old = dc->s->object+index;
-  new = dc->points+index;
+  float r[9], m[12];
 
   dx = pl->x - g->x - dc->pos.x;
   dy = pl->y - g->y - dc->pos.y;
@@ -83,27 +64,17 @@ void calcpointsVI(dc, method, index, g, pl)
   s2 = pl->sa*dc->cta;
   cp = dc->ctp;
   sp = dc->stp;
-  t1 = c1 + s1 * cp;
-  t2 = -c2 + s2 * cp;
-  t3 = -pl->sa * sp;
-  t4 = -s2 + c2 * cp;
-  t5 = s1 + c1 * cp;
-  t6 = -pl->ca * sp;
-  t7 = dc->sta * sp;
-  t8 = dc->cta * sp;
-  t9 = cp;
-  for (i=0; i<method->num; i++, old++, new++) {
-    rx = old->x - xn;
-    ry = old->y - yn;
-    rz = old->z - zn;
-    prx = rx * t1 + ry * t2 + rz * t3;
-    pry = rx * t4 + ry * t5 + rz * t6;
-    prz = rx * t7 + ry * t8 + rz * t9;
-    if (pry < 10.0)
-      pry = 10.0;
-    new->x = 500 + prx / pry * 450;
-    new->y = 260 - prz / pry * 450;
-  }
+  r[0] = c1 + s1 * cp;
+  r[1] = -c2 + s2 * cp;
+  r[2] = -pl->sa * sp;
+  r[3] = -s2 + c2 * cp;
+  r[4] = s1 + c1 * cp;
+  r[5] = -pl->ca * sp;
+  r[6] = dc->sta * sp;
+  r[7] = dc->cta * sp;
+  r[8] = cp;
+  project_space(m, r, xn, yn, zn);
+  project(dc->points+index, dc->s->object+index, method->num, m);
 }
  
 void explodeobject(g, pl)

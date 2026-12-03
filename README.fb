@@ -1,0 +1,23 @@
+cbzone on a Linux frame buffer, and with RISC-V's vector extension
+-------------------------------------------------------------------
+
+make cbzone-fb      the game on /dev/fb0 (8 bits a pixel, 1024 x 768) without X: c_fb.c in place of
+                    c_gpr.c. Keys from the terminal it is started in (there is no mouse):
+                      arrows or w a s d   the stick (forward/back stay; a turn lasts while the key repeats)
+                      space, f, return    fire            x  centre the stick     t  sensitivity
+                      p  pause            r  redraw       q, ^C  quit
+                    CBZONE_DEMO=1 plays by itself; CBZONE_SEED=n the same game again; CBZONE_STATS=1
+                    the frame rate at the end; CBZONE_FB=file draws into a file (CBZONE_FBPAL: its palette).
+make cbzone         under X, as before.
+make bench          the projection in C against the vector extension.
+
+All six calcpoints routines now make a 3 x 4 matrix and call one loop, project() (c_project.c), which is in
+C and, on RISC-V with V, in vector instructions (16 points a pass with 128-bit registers), chosen when the
+program starts (CBZONE_NOVECTOR=1 keeps C). The two give the same points bit for bit (make bench compares
+20000 random objects). c_fb.c fills its runs of pixels with the vector extension too.
+
+Measured on legend64 (RV64GCV, 128-bit vectors, 75 MHz, VC707): the vector projection is no faster than the
+C loop there, 0.7 to 0.9 times its speed (17 us against 24 for 5 points, 172 against 208 for 50): that
+core's vector unit does floating point an element at a time through the scalar FPU. And the game hardly
+notices either way: a frame is a few milliseconds of work (over 150 frames a second unpaced, 16.7 as the
+game paces itself), and the same game takes the same time with and without the vector code.

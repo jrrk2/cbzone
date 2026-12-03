@@ -7,6 +7,12 @@
  */
  
 /*
+ * The calcpoints routines work out where an object's frame lies in the
+ * player's, as a matrix, and project() (c_project.c) puts the points
+ * through it: in C, or with the vector extension where the machine has it.
+ */
+
+/*
  * this routine is for points which cannot change their bearing and have
  * no moving parts; i.e., blocks.
  */
@@ -16,28 +22,30 @@ void calcpointsI(dc, method, index, g, pl)
      int index;
      Genericp g, pl;
 {
-  int i;
-  float xpoff, ypoff, prx, pry, prz, dx, dy;
-  Coord2dp new;
-  Coord3dp old;
+  float m[12];
 
-  old = dc->s->object+index;
-  new = dc->points+index;
+  project_plane(m, pl->ca, pl->sa, pl->x - dc->pos.x, pl->y - dc->pos.y,
+                dc->pos.z);
+  project(dc->points+index, dc->s->object+index, method->num, m);
+}
+
+/* the frame turned to (csa, ssa) at dc->pos */
+static void turned(dc, method, index, pl, csa, ssa)
+     DCp dc;
+     Methodp method;
+     int index;
+     Genericp pl;
+     float csa, ssa;
+{
+  float m[12], dx, dy;
+
   dx = pl->x - dc->pos.x;
   dy = pl->y - dc->pos.y;
-  for (i=0; i<method->num; i++, old++, new++) {
-      xpoff = old->x - dx;
-      ypoff = old->y - dy;
-      prx =  xpoff * pl->ca + ypoff * pl->sa;
-      pry = -xpoff * pl->sa + ypoff * pl->ca;
-      if (pry < 10.0)
-        pry = 10.0;
-      prz = old->z + dc->pos.z;
-      new->x = 500 + prx / pry * 450;
-      new->y = 260 - prz / pry * 450;
-    }
+  project_plane(m, pl->ca * csa + pl->sa * ssa, pl->sa * csa - ssa * pl->ca,
+                dx * csa + dy * ssa, -dx * ssa + dy * csa, dc->pos.z);
+  project(dc->points+index, dc->s->object+index, method->num, m);
 }
- 
+
 /*
  * this routine is for points which may change their bearing, but do not
  * have moving parts.
@@ -48,35 +56,9 @@ void calcpointsII(dc, method, index, g, pl)
      int index;
      Genericp g, pl;
 {
-  int i;
-  float csa, ssa, dx, dy, xn, yn, cn, sn, prx, pry, prz, rx, ry;
-  Coord2dp new;
-  Coord3dp old;
-
-  old = dc->s->object+index;
-  new = dc->points+index;
-
-  csa = cos(g->azm);
-  ssa = sin(g->azm);
-  dx = pl->x - dc->pos.x;
-  dy = pl->y - dc->pos.y;
-  xn =  dx * csa + dy * ssa;
-  yn = -dx * ssa + dy * csa;
-  cn = pl->ca * csa + pl->sa * ssa;
-  sn = pl->sa * csa - ssa * pl->ca;
-  for (i=0; i<method->num; i++, old++, new++) {
-    rx =  old->x - xn;
-    ry =  old->y - yn;
-    prx =  rx * cn + ry * sn;
-    pry = -rx * sn + ry * cn;
-    if (pry < 10.0)
-      pry = 10.0;
-    prz = old->z + dc->pos.z;
-    new->x = 500 + prx / pry * 450;
-    new->y = 260 - prz / pry * 450;
-  }
+  turned(dc, method, index, pl, (float) cos(g->azm), (float) sin(g->azm));
 }
- 
+
 /*
  * this routine is for points which do not change their bearing,
  * but have moving parts which rotate around the center of the
@@ -88,35 +70,14 @@ void calcpointsIII(dc, method, index, g, pl)
      int index;
      Genericp g, pl;
 {
-  int i;
-  float temp, dx, dy, xn, yn, cn, sn, prx, pry, prz, rx, ry;
-  Coord2dp new;
-  Coord3dp old;
+  float temp;
 
-  old = dc->s->object+index;
-  new = dc->points+index;
   temp = dc->cta;
   dc->cta = dc->cta * method->vars[0] - dc->sta * method->vars[1];
   dc->sta = dc->sta * method->vars[0] + temp * method->vars[1];
-  dx = pl->x - dc->pos.x;
-  dy = pl->y - dc->pos.y;
-  xn =  dx * dc->cta + dy * dc->sta;
-  yn = -dx * dc->sta + dy * dc->cta;
-  cn = pl->ca * dc->cta + pl->sa * dc->sta;
-  sn = pl->sa * dc->cta - pl->ca * dc->sta;
-  for (i=0; i<method->num; i++, old++, new++) {
-    rx =  old->x - xn;
-    ry =  old->y - yn;
-    prx =  rx * cn + ry * sn;
-    pry = -rx * sn + ry * cn;
-    if (pry < 10.0)
-      pry = 10.0;
-    prz = old->z + dc->pos.z;
-    new->x = 500 + prx / pry * 450;
-    new->y = 260 - prz / pry * 450;
-  }
+  turned(dc, method, index, pl, dc->cta, dc->sta);
 }
- 
+
 /*
  * this routine is for points which do change their bearing,
  * and have moving parts which do not rotate around the center of the
@@ -128,14 +89,9 @@ void calcpointsIV(dc, method, index, g, pl)
      int index;
      Genericp g, pl;
 {
-  int i;
-  float temp, dx, dy, xn, yn, cn, sn, prx, pry, prz, rx, ry, csa, ssa;
-  Coord2dp new;
-  Coord3dp old;
+  float temp, dx, dy, xn, yn, cn, sn, csa, ssa, c, s, m[12];
   Float2d pivot;
 
-  old = dc->s->object+index;
-  new = dc->points+index;
   temp = dc->cta;
   dc->cta = dc->cta * method->vars[0] - dc->sta * method->vars[1];
   dc->sta = dc->sta * method->vars[0] + temp * method->vars[1];
@@ -149,17 +105,15 @@ void calcpointsIV(dc, method, index, g, pl)
   sn = pl->sa * csa - ssa * pl->ca;
   pivot.x = method->vars[2] - xn;
   pivot.y = method->vars[3] - yn;
-  for (i=0; i<method->num; i++, old++, new++) {
-    rx = old->x * dc->cta - old->y * dc->sta + pivot.x;
-    ry = old->x * dc->sta + old->y * dc->cta + pivot.y;
-    prx =  rx * cn + ry * sn;
-    pry = -rx * sn + ry * cn;
-    if (pry < 10.0)
-      pry = 10.0;
-    prz = old->z + dc->pos.z;
-    new->x = 500 + prx / pry * 450;
-    new->y = 260 - prz / pry * 450;
-  }
+  /* the part turned by (cta, sta) about the pivot, then as the others */
+  c = dc->cta;
+  s = dc->sta;
+  m[0] =  c * cn + s * sn;   m[1] = -s * cn + c * sn;   m[2] = 0;
+  m[3] =  pivot.x * cn + pivot.y * sn;
+  m[4] = -c * sn + s * cn;   m[5] =  s * sn + c * cn;   m[6] = 0;
+  m[7] = -pivot.x * sn + pivot.y * cn;
+  m[8] = 0;   m[9] = 0;   m[10] = 1;   m[11] = dc->pos.z;
+  project(dc->points+index, dc->s->object+index, method->num, m);
 }
  
 /*

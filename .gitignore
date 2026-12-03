@@ -1,2 +1,4 @@
-cbzone
+cbzone-fb
+fb/
 *.o
+bench_project

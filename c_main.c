@@ -153,7 +153,10 @@ int main(
   }
 
   initarray(o);                         /* prepare the main array */
-  srandom(time((long *) 0));            /* start things off randomly */
+  if (getenv("CBZONE_SEED") != NULL)    /* the same game again, for timing */
+    srandom(atoi(getenv("CBZONE_SEED")));
+  else
+    srandom(time((long *) 0));          /* start things off randomly */
   screeninit();
   updatedisplay(missilerun, lander, score, numleft, sens, False);
   xhairs(aligned);
