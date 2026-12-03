@@ -274,6 +274,10 @@ void drawobject(g, pl)
   Methodp methods;
 
   dc = &g->dc[0];
+#ifdef USE_FB
+  if (shaded)                           /* nothing of the last frame to take away */
+    dc->last = False;
+#endif
   if (dc->last) {
     gprsetdrawvalue(opt->cpi[COLOR_BG]);
     displayobject(dc);
@@ -325,6 +329,12 @@ void drawobject(g, pl)
       i += methods->num;
     }
 
+#ifdef USE_FB
+    if (shaded) {                       /* as a solid, when the frame is shown (c_solid.c) */
+      solidobject(g, pl);
+      return;
+    }
+#endif
     displayobject(dc);
     dc->last = True;
   }

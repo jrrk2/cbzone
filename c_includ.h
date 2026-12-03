@@ -36,6 +36,10 @@ typedef long LONG;
 #include "c_struct.h"
 #include "c_extern.h"
 #include "c_project.h"
+#ifdef USE_FB
+extern Bool shaded;                     /* c_fb.c, c_solid.c */
+extern void fblayer(), solidobject();
+#endif
 
 #define TANKDIR "/var/tmp/"
 

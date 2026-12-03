@@ -9,7 +9,7 @@ cbzone: $O
 	$(CC) -o $@ $O -lXt -lXext -lX11 -lm
 
 # on a Linux frame buffer of 8 bits a pixel, without X: c_fb.c in place of c_gpr.c
-FO = fb/c_auto.o fb/c_draw.o fb/c_explode.o fb/c_fb.o fb/c_graphics.o fb/c_main.o fb/c_move.o fb/c_parseopts.o fb/c_project.o fb/c_scores.o
+FO = fb/c_auto.o fb/c_draw.o fb/c_explode.o fb/c_fb.o fb/c_graphics.o fb/c_main.o fb/c_move.o fb/c_parseopts.o fb/c_project.o fb/c_scores.o fb/c_solid.o
 cbzone-fb: $(FO)
 	$(CC) -o $@ $(FO) -lm
 

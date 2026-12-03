@@ -401,6 +401,9 @@ void drawhorizon(azm)
   Bool flag1, flag2;
   short* current;
 
+#ifdef USE_FB
+  fblayer(True);                        /* shaded: behind the solids */
+#endif
   gprsetdrawvalue(opt->cpi[COLOR_BG]);
   multiline(horizon, number);           /* erase horizon */
   if (moon)
@@ -490,6 +493,9 @@ void drawhorizon(azm)
   }
   else
     moon = False;
+#ifdef USE_FB
+  fblayer(False);
+#endif
 }
 
 void drawcracks()
