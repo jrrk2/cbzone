@@ -116,7 +116,10 @@ LONG scores(score)
     gprsettextfont(fontid);
     printstring (165, 320, "1986 JSR", 8);
     flushwindow();
-    sleep(1);
+    if (getenv("CBZONE_STATS"))
+      fprintf(stderr, "score %ld\n", (long) score);
+    if (!getenv("CBZONE_FAST"))
+      sleep(1);
     clearentirescreen();
   }
 

@@ -125,6 +125,7 @@ int main(
   Bool sens = False;
   Bool sight_flag = False;
 //  extern long time();  ***HACK HACK HACK EricFo removed this
+  Bool selfplay = getenv("CBZONE_DEMO") != NULL;   /* c_auto.c plays */
   struct timeval tstart;
   struct timeval tend;
   long tdiff, limit;
@@ -205,6 +206,8 @@ int main(
     gettimeofday(&tstart, 0);
     gprinqcursor(position);
     event = gprcondeventwait(&key, position);
+    if (selfplay && !(event && (key == 'Q' || key == 'R')))
+      event = autopilot(o, position, &key);
 
     if (event && key == 'Q') {
       free(o);

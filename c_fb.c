@@ -17,7 +17,7 @@
  *   r                       redraw
  *   q, ^C                   quit
  *
- * CBZONE_DEMO in the environment drives and fires by itself.
+ * CBZONE_DEMO in the environment: the game plays itself (c_auto.c).
  * Built with -DUSE_FB (make cbzone-fb).
  */
 #include <fcntl.h>
@@ -605,18 +605,15 @@ Bool gprcondeventwait(key, posn)
      Position_t *posn;
 {
   static long turnuntil = 0;
-  static int tick = 0;
+  static char release = 0;
   Bool return_val = False;
   int c;
 
-  if (demo) {                           /* round and round, firing */
-    tick++;
-    stick.x = 500 + (int) (110 * sin(tick / 45.0));
-    stick.y = 355 - 50;
-    if (tick % 25 == 0) {
-      *key = 'a';
-      return_val = True;
-    }
+  if (release) {                        /* the button of the last call let go */
+    *key = release;
+    release = 0;
+    *posn = stick;
+    return True;
   }
   while (!return_val) {
     c = nextkey();
@@ -668,13 +665,15 @@ Bool gprcondeventwait(key, posn)
       break;
     }
   }
-  if (!demo && stick.x != 500 && now_ms() > turnuntil)
+  if (stick.x != 500 && now_ms() > turnuntil)
     stick.x = 500;                      /* the turn's key let go */
   if (stick.x < 500 - 240) stick.x = 500 - 240;
   if (stick.x > 500 + 240) stick.x = 500 + 240;
   if (stick.y < 355 - 168) stick.y = 355 - 168;
   if (stick.y > 355 + 168) stick.y = 355 + 168;
   *posn = stick;
+  if (return_val && *key >= 'a' && *key <= 'c')
+    release = *key - 'a' + 'A';
   return return_val;
 }
 
@@ -756,7 +755,8 @@ void waitforkey(c)
   int k;
 
   if (demo || !havetio) {
-    sleep(3);
+    if (!getenv("CBZONE_FAST"))
+      sleep(3);
     return;
   }
   while (nextkey())                     /* out with the old */
