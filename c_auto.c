@@ -11,9 +11,11 @@
  *    it comes within the tank's size of; blocks stop salvos and tanks;
  *  - a tank fires only when it reckons a salvo fired now would hit where
  *    the player will be if he keeps speed and turn as they are, and it has
- *    one salvo at a time: so the way to live is to be moving across its
- *    line when it fires and to do something else at once, and the time to
- *    turn the gun on it is while its salvo is in the air;
+ *    one salvo at a time. So for each setting the player asks: when that
+ *    tank can next fire, and does fire at me as I shall then be, is there
+ *    still a way out? A setting without one is not taken, unless my own
+ *    salvo will be there first. The gun comes round onto the tank as far
+ *    as that allows, and all the way while its salvo is in the air;
  *  - missiles and copters come at the player and must be shot (they can be
  *    hit only when low); landers do no harm and are worth the most.
  *
@@ -24,6 +26,10 @@
 #define HORIZON 45
 #define MAXSPEED 10.0
 #define MAXROT 0.030
+#define NC 11                           /* settings of the stick tried */
+#define NS 8                            /* salvos reckoned with */
+
+typedef struct { float x, y, sa, ca; int from, life; } Shot;   /* in the air from frame `from` for `life` frames */
 
 static float wrap(a)
      float a;
@@ -41,6 +47,58 @@ static float envf(name, def)
   return s != NULL ? atof(s) : def;
 }
 
+/* the player from (x, y, azm) at frame t0 with speed sp and turn rot: the first frame a shot hits, or 0 */
+static int simhit(x, y, azm, sp, rot, t0, shots, ns, margin)
+     float x, y, azm, sp, rot, margin;
+     int t0, ns;
+     Shot* shots;
+{
+  float ca, sa, dx, dy;
+  int t, k, n;
+
+  for (t=t0+1; t<=t0+52; t++) {
+    azm += rot;
+    ca = cos(azm);
+    sa = sin(azm);
+    x -= sa * sp;
+    y += ca * sp;
+    for (k=0; k<ns; k++) {
+      n = t - shots[k].from;
+      if (n < 1 || n > shots[k].life) continue;
+      dx = shots[k].x - shots[k].sa * 40.0 * n - x;
+      dy = shots[k].y + shots[k].ca * 40.0 * n - y;
+      if (dx*dx + dy*dy < (100 + margin) * (100 + margin) &&
+          fabs(dx * ca + dy * sa) < 45 + margin &&
+          fabs(-dx * sa + dy * ca) < 70 + margin)
+        return t;
+    }
+  }
+  return 0;
+}
+
+/* as the enemy reckons (c_move.c): would a salvo from (gx, gy) along gazm come within tol of the player
+   keeping speed and turn? */
+static Bool reckonshit(gx, gy, gazm, x, y, azm, sp, rot, tol)
+     float gx, gy, gazm, x, y, azm, sp, rot, tol;
+{
+  float cp = cos(azm), sp_ = sin(azm), dcp = cos(rot), dsp = sin(rot);
+  float cm = cos(gazm), sm = sin(gazm), temp;
+  int i;
+
+  for (i=0; i<50; i++) {
+    temp = cp;
+    cp = cp * dcp - sp_ * dsp;
+    sp_ = sp_ * dcp + dsp * temp;
+    gx -= sm * 40.0;
+    gy += cm * 40.0;
+    x -= sp_ * sp;
+    y += cp * sp;
+    if ((x-gx)*(x-gx) + (y-gy)*(y-gy) <= tol)
+      return True;
+  }
+  return False;
+}
+
 /* would a salvo from (x, y) along azm hit g (moving as it is) before it dies or meets a block? */
 static Bool wouldhit(o, x, y, azm, g, frames)
      Genericp o, g;
@@ -49,14 +107,16 @@ static Bool wouldhit(o, x, y, azm, g, frames)
 {
   Genericp b;
   float sa = sin(azm), ca = cos(azm), gx = g->x, gy = g->y, gazm = g->azm;
-  float gca, gsa, dx, dy, shrink = 0.8;
+  float gca, gsa, dx, dy, shrink = 0.8, grot = g->rotate;
   int i;
 
+  if (g->type & (IS_MISSILE | IS_LANDER))
+    grot = 0;                           /* these fly straight between their turns */
   for (i=1; i<=50; i++) {
     x -= sa * 40.0;
     y += ca * 40.0;
     if (!(g->attr & IS_BLOCKED))
-      gazm += g->rotate;
+      gazm += grot;
     gca = cos(gazm);
     gsa = sin(gazm);
     gx -= gsa * g->speed;
@@ -76,20 +136,14 @@ static Bool wouldhit(o, x, y, azm, g, frames)
     else if (fabs( dx * gca + dy * gsa) < g->criticalx * shrink &&
              fabs(-dx * gsa + dy * gca) < g->criticaly * shrink) {
       *frames = i;
-      return g->type & (IS_MISSILE | IS_COPTER) ? g->z - 25.0 * i < 80.0 ||
-        g->z < 80.0 : True;
+      if (g->type & IS_MISSILE)
+        return g->z - 25.0 * i < 80.0;
+      if (g->type & IS_COPTER)
+        return g->z < 75.0;
+      return True;
     }
   }
   return False;
-}
-
-/* is this enemy one whose gun matters now: alive, no salvo of its own in the air */
-static Bool armed(g)
-     Genericp g;
-{
-  if (!(g->attr & IS_ALIVE) || !(g->type & (IS_TANK | IS_SUPER | IS_COPTER)))
-    return False;
-  return !(g->salvo->attr & STILL_THERE);
 }
 
 /* frames until this enemy could have a salvo on its way to us, at the earliest */
@@ -101,18 +155,16 @@ static float tfire(g, pl)
   if (g->salvo->attr & IS_ALIVE)
     t = 51 - g->salvo->ecount;
   else if (g->salvo->attr & STILL_THERE)
-    t = 4;
-  if (g->type & (IS_TANK | IS_SUPER)) {
-    u = 51 - g->ecount;                 /* not at once when it is new */
-    if (u > t) t = u;
-    if (g->type & IS_SUPER) {
-      u = 11 - g->fcount;
-      if (u > t) t = u;
-    }
-    ge = fabs(wrap(atan2(-(pl->x - g->x), pl->y - g->y) - g->azm));
-    u = (ge - 0.2) / 0.045;             /* its gun has to come round */
+    t = 3;
+  u = (g->type & IS_TANK ? 101 : 51) - g->ecount;       /* not at once when it is new */
+  if (u > t) t = u;
+  if (!(g->type & IS_COPTER)) {
+    u = 11 - g->fcount;
     if (u > t) t = u;
   }
+  ge = fabs(wrap(atan2(-(pl->x - g->x), pl->y - g->y) - g->azm));
+  u = (ge - 0.15) / (g->type & IS_TANK ? 0.030 : 0.045);        /* its gun has to come round */
+  if (u > t) t = u;
   return t;
 }
 
@@ -122,36 +174,38 @@ Bool autopilot(o, position, key)
      char* key;
 {
   static Bool init = True, pressed = False;
-  static float w_lat, w_aim, w_block, w_margin, w_far, w_keep, w_run, w_slack, w_off, w_near, w_mfire;
+  static float w_aim, w_block, w_m1, w_m2, w_far, w_keep, w_slack, w_near, w_maxshot, w_ram, w_close, w_tmax, w_lead;
   static int lastbest = -1, seen = 0;
   static Bool wasalive = False, lastblocked = False;
   static Genericp lastowner = NULL;
   static float lastrange = 0;
-  static float cs[11][2] = {
+  static float cs[NC][2] = {
     {0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1},
     {0.7071, 0.7071}, {0.7071, -0.7071}, {-0.7071, 0.7071}, {-0.7071, -0.7071},
     {0, 0}, {0, 0}};                    /* the last two: turn onto the target, driving or backing */
   Genericp pl = o, g, target = NULL, s;
+  Shot shots[NS];
   float best = -1e30, score, x, y, azm, ca, sa, sp, rot, dx, dy, d, e, tb;
-  float px, py, lat, gx, gy, mind, m, aim, r;
-  int c, t, nc = 9, bestc = 0, frames, threat = 0;
-  Bool fire = False, anyarmed = False, attack = True;
-  Genericp gun = NULL;
-  float tkill, off;
+  float px, py, gx, gy, r, e0 = 0, tkill, tol;
+  int c, c2, t, k, nc = 9, bestc = 0, frames, ns = 0, T, hit;
+  Bool fire = False, out, bad, trace = getenv("CBZ_TRACE") != NULL;
+  float dirs[7], reach, x1, y1;
 
   if (init) {
     init = False;
-    w_lat = envf("CBZ_LAT", 3.0);
     w_aim = envf("CBZ_AIM", 60.0);
     w_block = envf("CBZ_BLOCK", 200.0);
-    w_margin = envf("CBZ_MARGIN", 30.0);
-    w_far = envf("CBZ_FAR", 0.02);
+    w_m1 = envf("CBZ_M1", 25.0);
+    w_m2 = envf("CBZ_M2", 15.0);
+    w_far = envf("CBZ_FAR", 0.2);
     w_keep = envf("CBZ_KEEP", 5.0);
-    w_run = envf("CBZ_RUN", 1.0);
     w_slack = envf("CBZ_SLACK", 3.0);
-    w_off = envf("CBZ_OFF", 0.65);
-    w_near = envf("CBZ_NEAR", 900.0);
-    w_mfire = envf("CBZ_MFIRE", 1.0);
+    w_near = envf("CBZ_NEAR", 700.0);
+    w_maxshot = envf("CBZ_MAXSHOT", 30.0);
+    w_ram = envf("CBZ_RAM", 150.0);
+    w_close = envf("CBZ_CLOSE", 1000.0);
+    w_tmax = envf("CBZ_TMAX", 40.0);
+    w_lead = envf("CBZ_LEAD", 2.0);
   }
   if (pressed) {                        /* let the button go */
     pressed = False;
@@ -164,10 +218,8 @@ Bool autopilot(o, position, key)
       for (g=o+opt->estart; g<o+opt->lstart; g++)
         if (g->type & IS_MISSILE && g->range < 250) why = "missile";
         else if (g->type & IS_COPTER && g->range < 250) why = "copter rammed";
-      if (why[0] == '?')
-        for (g=o+opt->estart; g<o+opt->lstart; g++)
-          if (g->attr & (IS_ALIVE | IS_EXPLODING) && g->salvo != NULL && !(g->salvo->attr & IS_ALIVE) && lastowner == g)
-            why = g->type & IS_COPTER ? "copter salvo" : g->type & IS_SUPER ? "super salvo" : "tank salvo";
+      if (why[0] == '?' && lastowner != NULL)
+        why = lastowner->type & IS_COPTER ? "copter salvo" : lastowner->type & IS_SUPER ? "super salvo" : "tank salvo";
       fprintf(stderr, "died: %s%s, salvo seen %d frames, last choice %d, range of owner %.0f\n", why,
               lastblocked ? " (blocked)" : "", seen, lastbest, lastrange);
     }
@@ -176,16 +228,21 @@ Bool autopilot(o, position, key)
   }
   wasalive = True;
   lastblocked = (pl->attr & IS_BLOCKED) != 0;
-  {
-    Bool any = False;
-    for (g=o+opt->sstart; g<o+opt->bstart; g++)
-      if (g->attr & IS_ALIVE && g->salvo != pl) {
-        any = True;
-        lastowner = g->salvo;
-        lastrange = g->salvo->range;
-      }
-    seen = any ? seen + 1 : 0;
-  }
+
+  /* the salvos in the air */
+  for (g=o+opt->sstart; g<o+opt->bstart; g++)
+    if (g->attr & IS_ALIVE && g->salvo != pl && ns < NS - 1) {
+      shots[ns].x = g->x;
+      shots[ns].y = g->y;
+      shots[ns].sa = sin(g->azm);
+      shots[ns].ca = cos(g->azm);
+      shots[ns].from = 0;
+      shots[ns].life = 51 - g->ecount;
+      ns++;
+      lastowner = g->salvo;
+      lastrange = g->salvo->range;
+    }
+  seen = ns ? seen + 1 : 0;
 
   /* whom to shoot: what flies at us first, then the nearest tank, then a lander */
   tb = 1e30;
@@ -198,8 +255,6 @@ Bool autopilot(o, position, key)
         tb = d;
         target = g;
       }
-      if (armed(g) && g->range < 2100.0)
-        anyarmed = True;
     }
 
   /* fire when it would hit */
@@ -211,61 +266,113 @@ Bool autopilot(o, position, key)
     }
   if (s != NULL)
     for (g=o+opt->estart; g<o+opt->sstart && !fire; g++)
-      if (g->attr & IS_ALIVE && wouldhit(o, pl->x, pl->y, pl->azm, g, &frames))
-        fire = True;
+      if (g->attr & IS_ALIVE && wouldhit(o, pl->x, pl->y, pl->azm, g, &frames)) {
+        if (g->type & IS_MISSILE)       /* it turns every 12 frames: only a shot that is there first */
+          fire = frames <= 12 - g->pcount || g->range < 300.0;
+        else if (g->type & IS_LANDER)
+          fire = True;
+        else
+          fire = frames <= w_maxshot;
+      }
 
-  if (target != NULL) {                 /* the two that turn onto the target */
-    e = wrap(atan2(-(target->x - pl->x), target->y - pl->y) - pl->azm);
-    /* lead it by its own motion over the salvo's flight */
-    t = target->range / 40.0 + 1;
+  if (target != NULL) {                 /* the two that turn onto where the target will be */
+    t = target->range / (target->type & IS_MISSILE ? 75.0 : 40.0) + 1;
     gx = target->x - sin(target->azm) * target->speed * t;
     gy = target->y + cos(target->azm) * target->speed * t;
-    e = wrap(atan2(-(gx - pl->x), gy - pl->y) - pl->azm);
-    r = e / MAXROT;
+    e0 = wrap(atan2(-(gx - pl->x), gy - pl->y) - pl->azm);
+    r = e0 / MAXROT;
     if (r > 1) r = 1;
     if (r < -1) r = -1;
     cs[9][1] = cs[10][1] = r;
     cs[9][0] = sqrt(1 - r*r);
     cs[10][0] = -sqrt(1 - r*r);
-    nc = 11;
+    nc = NC;
   }
 
   for (c=0; c<nc; c++) {
     sp = cs[c][0] * MAXSPEED;
     rot = cs[c][1] * MAXROT;
-    x = pl->x; y = pl->y; azm = pl->azm;
     score = 0;
-    mind = 1e30;
+
+    /* salvos in the air */
+    hit = simhit(pl->x, pl->y, pl->azm, sp, rot, 0, shots, ns, w_m1);
+    if (hit)
+      score -= 1e6 - 1e4 * hit;
+    if (trace && ns) fprintf(stderr, " c%d:%d", c, hit);
+
+    /* each gun: when it can next fire, at me as I shall be then, is there a way out? */
+    for (g=o+opt->estart; g<o+opt->lstart; g++)
+      if (g->attr & IS_ALIVE && g->type & (IS_TANK | IS_SUPER | IS_COPTER) && g->range < 2100.0) {
+        T = tfire(g, pl);
+        if (T > w_tmax) continue;
+        /* my salvo there first? one in the air that will hit, or one I can have off in time */
+        if (s == NULL) {
+          if (wouldhit(o, pl->salvo->x, pl->salvo->y, pl->salvo->azm, g, &frames) && frames <= T)
+            continue;
+        }
+        else if (g == target && !(g->type & IS_COPTER) && g->range / 40.0 + 2 <= w_maxshot) {
+          if (fabs(e0) < 0.02 || rot * e0 > 0) {
+            tkill = (fabs(e0) < 0.02 ? 0 : fabs(e0) / fabs(rot)) + g->range / 40.0 + w_slack;
+            if (tkill <= T) continue;
+          }
+        }
+        x = pl->x; y = pl->y; azm = pl->azm;
+        for (t=0; t<T; t++) {
+          azm += rot;
+          x -= sin(azm) * sp;
+          y += cos(azm) * sp;
+        }
+        gx = g->x - g->sa * g->speed * T;
+        gy = g->y + g->ca * g->speed * T;
+        /* its gun: where it points now, as far as it can turn by then, and on me if it can be */
+        tol = g->type & IS_COPTER ? BMC_TOL : BMT_TOL;
+        reach = (g->type & IS_TANK ? 0.030 : 0.045) * (T + w_lead) + 0.03;
+        e = wrap(atan2(-(x - gx), y - gy) - g->azm);
+        if (e > reach) e = reach;
+        if (e < -reach) e = -reach;
+        dirs[0] = g->azm + e;
+        dirs[1] = g->azm;
+        dirs[2] = g->azm + reach;
+        dirs[3] = g->azm - reach;
+        dirs[4] = g->azm + reach / 2;
+        dirs[5] = g->azm - reach / 2;
+        dirs[6] = g->azm + e * 0.5;
+        /* a frame to see it, then anything */
+        x1 = x - sin(azm + rot) * sp;
+        y1 = y + cos(azm + rot) * sp;
+        bad = False;
+        for (k=0; k<7 && !bad; k++) {
+          if (!reckonshit(gx, gy, dirs[k], x, y, azm, sp, rot, tol)) continue;
+          shots[ns].x = gx;
+          shots[ns].y = gy;
+          shots[ns].sa = sin(dirs[k]);
+          shots[ns].ca = cos(dirs[k]);
+          shots[ns].from = T;
+          shots[ns].life = 50;
+          out = False;
+          for (c2=0; c2<9 && !out; c2++)
+            out = !simhit(x1, y1, azm + rot, cs[c2][0] * MAXSPEED, cs[c2][1] * MAXROT, T + 1, shots, ns + 1, w_m2);
+          bad = !out;
+        }
+        if (bad)
+          score -= 5e5 - 5e3 * T;
+      }
+
+    /* what rams; blocks and tanks in the way (a blocked tank cannot turn) */
+    x = pl->x; y = pl->y; azm = pl->azm;
     for (t=1; t<=HORIZON; t++) {
       azm += rot;
       ca = cos(azm);
       sa = sin(azm);
       x -= sa * sp;
       y += ca * sp;
-      /* salvos in the air */
-      for (g=o+opt->sstart; g<o+opt->bstart; g++)
-        if (g->attr & IS_ALIVE && g->salvo != pl && g->ecount + t <= 51) {
-          gx = g->x - sin(g->azm) * g->speed * t;
-          gy = g->y + cos(g->azm) * g->speed * t;
-          dx = gx - x;
-          dy = gy - y;
-          m = w_margin;
-          if (dx*dx + dy*dy < (100 + m) * (100 + m) &&
-              fabs(dx * ca + dy * sa) < 45 + m &&
-              fabs(-dx * sa + dy * ca) < 70 + m)
-            score -= 100000.0 - 1000.0 * t;
-        }
-      /* what rams */
       for (g=o+opt->estart; g<o+opt->lstart; g++)
-        if (g->attr & IS_ALIVE && g->type & (IS_MISSILE | IS_COPTER)) {
-          gx = g->x - sin(g->azm) * g->speed * t;
-          gy = g->y + cos(g->azm) * g->speed * t;
-          dx = gx - x;
-          dy = gy - y;
-          if (dx*dx + dy*dy < 150.0 * 150.0 && g->type & IS_MISSILE)
+        if (g->attr & IS_ALIVE && g->type & IS_MISSILE) {
+          dx = g->x - sin(g->azm) * g->speed * t - x;
+          dy = g->y + cos(g->azm) * g->speed * t - y;
+          if (dx*dx + dy*dy < w_ram * w_ram)
             score -= 20000.0 - 300.0 * t;
         }
-      /* blocks and tanks in the way (a blocked tank cannot turn) */
       if (t <= 20) {
         for (g=o+opt->bstart; g<o+opt->mobjects; g++)
           if (g->attr & IS_ALIVE) {
@@ -283,31 +390,25 @@ Bool autopilot(o, position, key)
           }
       }
     }
-    /* guns that may fire: be moving across their line, and not near */
-    for (g=o+opt->estart; g<o+opt->lstart; g++)
-      if (armed(g) && g->range < 2100.0) {
-        dx = pl->x - g->x;
-        dy = pl->y - g->y;
-        d = sqrt(dx*dx + dy*dy) + 1;
-        /* our velocity across the line from it to us, at the start of this choice */
-        px = -sin(pl->azm + rot) * sp;
-        py = cos(pl->azm + rot) * sp;
-        lat = fabs(px * dy - py * dx) / d;
-        score += w_lat * lat * 10;
-        score += w_far * (sqrt((x - g->x)*(x - g->x) + (y - g->y)*(y - g->y)) - d) * w_run;
-        threat++;
-      }
-    /* nothing can fire at us: bring the gun round */
+
+    /* the rest is the gun: onto where the target will be, and the range comfortable */
     if (target != NULL) {
-      /* where the gun points after a third of the horizon of this choice */
       azm = pl->azm + rot * 15;
-      x = pl->x - sin(pl->azm) * sp * 15;
-      y = pl->y + cos(pl->azm) * sp * 15;
-      e = wrap(atan2(-(target->x - x), target->y - y) - azm);
-      aim = -fabs(e) * w_aim;
-      if (anyarmed && !(target->type & (IS_MISSILE | IS_COPTER)))
-        aim *= 0.15;
-      score += aim;
+      px = pl->x - sin(pl->azm + rot * 7) * sp * 15;
+      py = pl->y + cos(pl->azm + rot * 7) * sp * 15;
+      t = target->range / (target->type & IS_MISSILE ? 75.0 : 40.0) + 1;
+      gx = target->x - sin(target->azm) * target->speed * t;
+      gy = target->y + cos(target->azm) * target->speed * t;
+      e = wrap(atan2(-(gx - px), gy - py) - azm);
+      score -= fabs(e) * w_aim;
+      d = target->range;
+      r = sqrt((px - target->x)*(px - target->x) + (py - target->y)*(py - target->y));
+      if (!(target->type & IS_MISSILE)) {
+        if (d < w_near)
+          score += w_far * (r - d);
+        else if (d > w_close)
+          score += w_far * (d - r);
+      }
     }
     if (c == lastbest)
       score += w_keep;
@@ -316,7 +417,17 @@ Bool autopilot(o, position, key)
       bestc = c;
     }
   }
+  if (trace && ns)
+    fprintf(stderr, " -> c%d  me %.0f %.0f azm %.2f  salvo %.0f %.0f age %d dir %.2f  owner range %.0f blocked %d\n", bestc, pl->x, pl->y, pl->azm,
+            shots[0].x, shots[0].y, 51 - shots[0].life, atan2(shots[0].sa, shots[0].ca), lastrange, lastblocked);
   lastbest = bestc;
+  if (getenv("CBZ_LOG")) {
+    static long n[NC], total;
+    n[bestc]++;
+    if (++total % 2000 == 0)
+      fprintf(stderr, "choices: stop %ld fwd %ld back %ld left %ld right %ld diag %ld %ld %ld %ld aim-fwd %ld aim-back %ld\n",
+              n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9], n[10]);
+  }
   sp = cs[bestc][0] * MAXSPEED;
   rot = cs[bestc][1] * MAXROT;
   position[1] = 355 - (int) (sp / 0.03);        /* as joystick() reads them, low sensitivity */
