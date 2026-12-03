@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Battlezone on a home-made RISC-V vector processor</title>
+<style>
+  :root { --bg: #0b0f0c; --fg: #d7e0d8; --dim: #8fa095; --line: #24332a; --accent: #7ddc8a; --code: #111812; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f7f8f5; --fg: #1b241e; --dim: #5a6a60; --line: #d5ddd6; --accent: #1f7a35; --code: #eef1ec; }
+  }
+  body { background: var(--bg); color: var(--fg); font: 17px/1.55 Georgia, "Times New Roman", serif; margin: 0; }
+  main { max-width: 46rem; margin: 0 auto; padding: 2rem 1rem 4rem; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 .4rem; }
+  h2 { font-size: 1.25rem; margin: 2.2rem 0 .5rem; border-top: 1px solid var(--line); padding-top: 1.2rem; }
+  p.lead { color: var(--dim); margin-top: 0; }
+  video { width: 100%; height: auto; background: #000; border: 1px solid var(--line); }
+  a { color: var(--accent); }
+  code, pre { font: 14px/1.45 ui-monospace, Menlo, Consolas, monospace; background: var(--code); }
+  code { padding: .05em .3em; }
+  pre { padding: .8rem 1rem; overflow-x: auto; border: 1px solid var(--line); }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; font-size: 16px; }
+  th, td { text-align: left; padding: .35rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .note { color: var(--dim); font-size: 15px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Battlezone on a home-made RISC-V vector processor</h1>
+<p class="lead">cbzone, the X11 Battlezone of 1991, drawing shaded solids straight into a frame buffer on
+legend64: a RISC-V core with the vector extension, in an FPGA.</p>
+
+<video controls preload="metadata" poster="poster.jpg">
+  <source src="bzone.mp4" type="video/mp4">
+  <a href="bzone.mp4">The video (MP4)</a>
+</video>
+<p class="note">A minute of the game playing itself, filmed off the monitor (no sound).</p>
+
+<h2>What is running</h2>
+<table>
+<tr><td>Processor</td><td>legend64: RV64GC with the vector extension (V 1.0, 128-bit registers), two instructions
+issued a cycle, 75 MHz, on a Xilinx VC707 board</td></tr>
+<tr><td>Display</td><td>1024 x 768 at 70 Hz on HDMI, a byte a pixel with a palette of 256, held in the FPGA's block memory</td></tr>
+<tr><td>System</td><td>Debian 13 from an SD card, Linux 6.18 with the vector extension turned on</td></tr>
+<tr><td>Game</td><td>cbzone, with a new drawing layer for <code>/dev/fb0</code> in place of X, the objects as
+flat-shaded solids, and a player of its own</td></tr>
+</table>
+
+<h2>Where the vector unit is used</h2>
+<p>The picture is made of three layers, each a byte a pixel: the lines, text and panels; the solid objects,
+redrawn every frame from the farthest to the nearest; and behind them sky, ground and mountains. Only the part
+of each line of the screen that some layer changed is put together again and written to the frame buffer.
+Three pieces of this are vector code.</p>
+
+<p><b>Putting the layers together.</b> For every changed stretch: the front layer where it has anything, else
+the solids, else what is behind. At LMUL 8 that is 128 pixels an instruction:</p>
+<pre>1:  vsetvli t0, a5, e8, m8, ta, ma
+    vle8.v  v8, (a2)              # the solids
+    vle8.v  v16, (a3)             # behind them
+    vmseq.vi v0, v8, 0
+    vmerge.vvm v8, v8, v16, v0    # behind, where no solid is
+    vle8.v  v16, (a1)             # lines, text and panels
+    vmseq.vx v0, v16, a4          # where that layer is empty
+    vmerge.vvm v8, v16, v8, v0
+    vse8.v  v8, (a0)              # to the frame buffer
+    ...
+    bnez    a5, 1b</pre>
+
+<p><b>Filling.</b> Every face of a solid is filled a line of the screen at a time, each run of pixels by
+<code>vmv.v.x</code> and <code>vse8.v</code>; so are the ground and the clearing of the solids' layer.</p>
+
+<p><b>Projection.</b> The corners of an object go through a 3 x 4 matrix and the perspective division sixteen at
+a time: <code>vlse16.v</code> gathers the coordinates, <code>vfmacc.vf</code> does the matrix,
+<code>vfrdiv.vf</code> the division, <code>vnsrl.wi</code> and <code>vsse16.v</code> put the screen points
+back. It gives the same points as the C loop, bit for bit.</p>
+
+<h2>What it is worth</h2>
+<p>Measured on the board with the game running as fast as it can, the same game each time:</p>
+<table>
+<tr><th>Shaded picture</th><th class="n">frames a second</th><th class="n">a frame takes</th></tr>
+<tr><td>with the vector code</td><td class="n">56.5</td><td class="n">18 ms</td></tr>
+<tr><td>without it</td><td class="n">39.7</td><td class="n">25 ms</td></tr>
+</table>
+<p>The game paces itself at 16.7 frames a second, so shaded play takes about a third of the processor.
+An earlier version that rebuilt the whole playing field every frame showed the difference more plainly:
+21.4 frames a second with the vector code, 9.8 without, which is the difference between keeping the game's
+pace and not.</p>
+
+<p>Not all of it pays. On this core:</p>
+<table>
+<tr><th>Kind of work</th><th class="n">vector against scalar</th></tr>
+<tr><td>bytes: a plasma computed and written to the frame buffer</td><td class="n">6 times as fast</td></tr>
+<tr><td>32-bit integer add over an array</td><td class="n">2.4 to 2.7 times</td></tr>
+<tr><td>the game's projection, in floating point</td><td class="n">0.7 to 0.9 times</td></tr>
+</table>
+<p>The vector unit does floating point an element at a time through the core's one FPU, so the projection is
+no faster for being vector code, and the wire-frame game takes the same time with or without it. The gain is
+all in the streams of bytes that shading brought.</p>
+
+<h2>The player</h2>
+<p>Nobody is at the controls in the video: there is no keyboard or mouse on the board yet. The game plays
+itself. Every frame the player tries fifteen settings of the stick against the rules of the game, each a
+second or two ahead, and will not take one that leaves no way out when the enemy can next fire. It reads the
+game's own record of where everything is, which a person at the screen does not have. Over 120 games without
+the screen it averaged 1.6 million points.</p>
+
+<h2>Sources</h2>
+<p>
+<a href="https://github.com/jrrk2/legend64">legend64</a>, the processor and its vector unit;
+<a href="https://github.com/jrrk2/lowrisc-fpga">the VC707 system</a> with SD card and HDMI display (branch
+<code>legend64-vc707</code>, <code>board/vc707</code>).
+The game is cbzone by Todd Mummert and others; this version is the branch
+<a href="https://github.com/jrrk2/cbzone/tree/shaded"><code>shaded</code> of jrrk2/cbzone</a>: the frame buffer
+layer is <code>c_fb.c</code>, the solids <code>c_solid.c</code>, the projection <code>c_project.c</code> and
+the player <code>c_auto.c</code> (<code>README.fb</code> says how to build and run it).
+</p>
+</main>
+</body>
+</html>
